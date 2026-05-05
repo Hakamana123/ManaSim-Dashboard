@@ -165,6 +165,42 @@ function StepIndicator({ steps, current }) {
 // ============================================================
 // STAGE 1: INPUT
 // ============================================================
+
+// Load pdf.js from CDN
+function loadPdfJs() {
+  return new Promise((resolve, reject) => {
+    if (window.pdfjsLib) return resolve(window.pdfjsLib);
+    const script = document.createElement("script");
+    script.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+    script.onload = () => {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+      resolve(window.pdfjsLib);
+    };
+    script.onerror = reject;
+    document.head.appendChild(script);
+  });
+}
+
+async function extractPdfText(file, maxPages = 15) {
+  const pdfjsLib = await loadPdfJs();
+  const arrayBuffer = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+  const pagesToRead = Math.min(pdf.numPages, maxPages);
+  let fullText = "";
+  for (let i = 1; i <= pagesToRead; i++) {
+    const page = await pdf.getPage(i);
+    const content = await page.getTextContent();
+    const pageText = content.items.map(item => item.str).join(" ");
+    fullText += `\n--- Page ${i} ---\n${pageText}`;
+  }
+  return { text: fullText, pagesRead: pagesToRead, totalPages: pdf.numPages };
+}
+
+const MODELS = [
+  { id: "gpt-4o-mini", label: "GPT-4o Mini", desc: "Fast, cheap (~$0.03/extract)" },
+  { id: "gpt-4o", label: "GPT-4o", desc: "Smarter, pricier (~$0.50/extract)" },
+];
+
 function InputStage({ onSubmit }) {
   const [company, setCompany] = useState({
     name: "", ticker: "", revenue: "", employees: "", industry: "", marketPosition: "",
@@ -172,6 +208,11 @@ function InputStage({ onSubmit }) {
   const [policy, setPolicy] = useState({ title: "", description: "" });
   const [dragOver, setDragOver] = useState(false);
   const [uploadedFile, setUploadedFile] = useState(null);
+  const [extracting, setExtracting] = useState(false);
+  const [extractionStatus, setExtractionStatus] = useState("");
+  const [extractionInfo, setExtractionInfo] = useState(null);
+  const [extractionError, setExtractionError] = useState("");
+  const [model, setModel] = useState("gpt-4o-mini");
   const [chatOpen, setChatOpen] = useState(false);
   const [chatInput, setChatInput] = useState("");
   const [chatMessages, setChatMessages] = useState([
@@ -180,18 +221,92 @@ function InputStage({ onSubmit }) {
 
   const fileInputRef = useRef(null);
 
-  const handleFileDrop = (e) => {
+  const handleFileDrop = async (e) => {
     e.preventDefault();
     setDragOver(false);
+    setExtractionError("");
+    setExtractionInfo(null);
     const file = e.dataTransfer?.files?.[0] || e.target?.files?.[0];
-    if (file) {
-      setUploadedFile(file.name);
-      // Demo: auto-fill Woolworths data
-      setCompany({
-        name: "Woolworths Group", ticker: "ASX: WOW", revenue: "A$64.3B",
-        employees: "~200,000", industry: "Retail / Supermarkets", marketPosition: "33% Australian grocery market share, ~1,000+ stores",
-      });
+    if (!file) return;
+
+    setUploadedFile(file.name);
+
+    // Handle JSON files directly
+    if (file.name.endsWith(".json")) {
+      setExtracting(true);
+      setExtractionStatus("Reading JSON file...");
+      try {
+        const text = await file.text();
+        const data = JSON.parse(text);
+        if (data.name || data.company_name) {
+          setCompany({
+            name: data.name || data.company_name || "",
+            ticker: data.ticker || data.asx_ticker || "",
+            revenue: data.revenue || data.annual_revenue || data.annual_revenue_aud || "",
+            employees: data.employees || data.employee_count || "",
+            industry: data.industry || "",
+            marketPosition: data.market_position || data.marketPosition || data.market_share_australian_grocery || "",
+          });
+        }
+        setExtractionStatus("JSON parsed successfully");
+        setExtracting(false);
+        return;
+      } catch (err) {
+        setExtractionError("Failed to parse JSON file");
+        setExtracting(false);
+        return;
+      }
     }
+
+    // Handle PDF files
+    if (file.name.endsWith(".pdf")) {
+      setExtracting(true);
+      try {
+        setExtractionStatus("Extracting text from PDF...");
+        const { text, pagesRead, totalPages } = await extractPdfText(file, 15);
+        setExtractionStatus(`Extracted ${pagesRead} of ${totalPages} pages. Sending to ${model} for analysis...`);
+
+        const response = await fetch("/api/extract", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, model }),
+        });
+
+        if (!response.ok) {
+          const err = await response.json();
+          throw new Error(err.error || "Extraction API failed");
+        }
+
+        const result = await response.json();
+        const c = result.company;
+        setCompany({
+          name: c.name || "",
+          ticker: c.ticker || "",
+          revenue: c.revenue || "",
+          employees: c.employees || "",
+          industry: c.industry || "",
+          marketPosition: c.marketPosition || "",
+        });
+        setExtractionInfo({
+          model: result.model,
+          inputTokens: result.inputTokens,
+          outputTokens: result.outputTokens,
+          cost: result.cost,
+          pagesRead,
+          totalPages,
+        });
+        setExtractionStatus("Extraction complete");
+      } catch (err) {
+        setExtractionError(err.message || "PDF extraction failed");
+        setExtractionStatus("");
+      } finally {
+        setExtracting(false);
+      }
+      return;
+    }
+
+    // Unsupported file type
+    setExtractionError("Unsupported file type. Please upload a PDF or JSON file.");
   };
 
   const handleChatSend = () => {
@@ -199,7 +314,6 @@ function InputStage({ onSubmit }) {
     const userMsg = chatInput.trim();
     setChatMessages(prev => [...prev, { role: "user", text: userMsg }]);
     setChatInput("");
-    // Demo: simple keyword matching for auto-fill
     setTimeout(() => {
       if (userMsg.toLowerCase().includes("woolworths") || userMsg.toLowerCase().includes("supermarket")) {
         setCompany({
@@ -232,36 +346,78 @@ function InputStage({ onSubmit }) {
     });
   };
 
+  const selectStyle = {
+    ...inputStyle,
+    appearance: "none",
+    backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%2364748b' d='M6 8L1 3h10z'/%3E%3C/svg%3E")`,
+    backgroundRepeat: "no-repeat",
+    backgroundPosition: "right 12px center",
+    paddingRight: 32,
+    cursor: "pointer",
+  };
+
   return (
     <div style={{ maxWidth: 800, margin: "0 auto" }}>
+
+      {/* Model Selector */}
+      <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 12, gap: 12, alignItems: "center" }}>
+        <label style={{ fontSize: 10, color: "#475569", fontFamily: FONTS.mono, textTransform: "uppercase", letterSpacing: "0.08em" }}>
+          Extraction Model
+        </label>
+        <select value={model} onChange={e => setModel(e.target.value)} style={{ ...selectStyle, width: 200 }}>
+          {MODELS.map(m => (
+            <option key={m.id} value={m.id} style={{ background: "#1e293b", color: "#e2e8f0" }}>
+              {m.label} — {m.desc}
+            </option>
+          ))}
+        </select>
+      </div>
+
       {/* Document Upload Zone */}
       <div
         onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
         onDragLeave={() => setDragOver(false)}
         onDrop={handleFileDrop}
-        onClick={() => fileInputRef.current?.click()}
+        onClick={() => !extracting && fileInputRef.current?.click()}
         style={{
           padding: "28px 24px",
-          border: `2px dashed ${dragOver ? "rgba(99,102,241,0.5)" : "rgba(255,255,255,0.08)"}`,
+          border: `2px dashed ${extracting ? "rgba(99,102,241,0.3)" : dragOver ? "rgba(99,102,241,0.5)" : "rgba(255,255,255,0.08)"}`,
           borderRadius: 8,
-          background: dragOver ? "rgba(99,102,241,0.05)" : "rgba(255,255,255,0.01)",
+          background: extracting ? "rgba(99,102,241,0.03)" : dragOver ? "rgba(99,102,241,0.05)" : "rgba(255,255,255,0.01)",
           textAlign: "center",
-          cursor: "pointer",
+          cursor: extracting ? "wait" : "pointer",
           transition: "all 0.2s",
-          marginBottom: 24,
+          marginBottom: 8,
         }}
       >
-        <input ref={fileInputRef} type="file" accept=".pdf,.csv,.xlsx,.json" onChange={handleFileDrop} style={{ display: "none" }} />
+        <input ref={fileInputRef} type="file" accept=".pdf,.json" onChange={handleFileDrop} style={{ display: "none" }} />
         <div style={{ fontSize: 28, marginBottom: 8, opacity: 0.4 }}>
-          {uploadedFile ? "✓" : "↑"}
+          {extracting ? "⟳" : uploadedFile ? "✓" : "↑"}
         </div>
         <div style={{ fontSize: 14, color: uploadedFile ? "#818cf8" : "#64748b", fontFamily: FONTS.sans }}>
-          {uploadedFile ? `Uploaded: ${uploadedFile}` : "Drop a company financial document here, or click to browse"}
+          {extracting ? extractionStatus : uploadedFile ? `Uploaded: ${uploadedFile}` : "Drop a company annual report or financial document here"}
         </div>
         <div style={{ fontSize: 11, color: "#334155", fontFamily: FONTS.mono, marginTop: 4 }}>
-          PDF, CSV, XLSX, or JSON — auto-extracts into form fields
+          PDF or JSON — extracts company profile using {MODELS.find(m => m.id === model)?.label}
         </div>
       </div>
+
+      {/* Extraction Info */}
+      {extractionInfo && (
+        <div style={{ display: "flex", gap: 16, padding: "8px 16px", marginBottom: 16, fontSize: 11, fontFamily: FONTS.mono, color: "#475569", background: "rgba(34,197,94,0.05)", border: "1px solid rgba(34,197,94,0.1)", borderRadius: 4 }}>
+          <span>Model: <span style={{ color: "#94a3b8" }}>{extractionInfo.model}</span></span>
+          <span>Pages: <span style={{ color: "#94a3b8" }}>{extractionInfo.pagesRead}/{extractionInfo.totalPages}</span></span>
+          <span>Tokens: <span style={{ color: "#94a3b8" }}>{extractionInfo.inputTokens?.toLocaleString()} in / {extractionInfo.outputTokens?.toLocaleString()} out</span></span>
+          <span>Cost: <span style={{ color: "#4ade80" }}>{extractionInfo.cost}</span></span>
+        </div>
+      )}
+
+      {/* Extraction Error */}
+      {extractionError && (
+        <div style={{ padding: "8px 16px", marginBottom: 16, fontSize: 12, fontFamily: FONTS.mono, color: "#ef4444", background: "rgba(239,68,68,0.05)", border: "1px solid rgba(239,68,68,0.1)", borderRadius: 4 }}>
+          {extractionError}
+        </div>
+      )}
 
       {/* Company Profile Form */}
       <div style={{ padding: "24px", background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.06)", borderRadius: 8, marginBottom: 20 }}>
