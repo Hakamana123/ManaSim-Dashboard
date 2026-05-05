@@ -34,26 +34,17 @@ const labelStyle = {
 };
 
 // ============================================================
-// MOCK SIMULATION DATA (replace with real ManaSim output)
+// SEGMENT COLOR MAPPING
 // ============================================================
-const MOCK_SEGMENTS = [
-  { name: "Price-Focused Shoppers", agents: 8, sentiment: "Neutral", risk: "Low", color: "#64748b", actionShare: 12, detail: "Disengaged from the debate. Primary concern remains cost of living. Negligible boycott participation predicted." },
-  { name: "Boycott Advocates", agents: 4, sentiment: "Hostile", risk: "High", color: "#ef4444", actionShare: 38, detail: "Highly vocal minority. Will dominate discourse within 48hrs. Amplified by political actors. Rhetoric escalates through week 1." },
-  { name: "Progressive Supporters", agents: 3, sentiment: "Supportive", risk: "Low", color: "#22c55e", actionShare: 14, detail: "Smaller defensive cohort. Lower volume than opponents. Will counter-signal boycott but cannot match amplification." },
-  { name: "Frontline Employees", agents: 5, sentiment: "Distressed", risk: "Critical", color: "#f59e0b", actionShare: 16, detail: "Bear direct consequences of backlash. 50%+ increase in customer aggression predicted. Safety intervention required." },
-  { name: "Executive Team", agents: 2, sentiment: "Defensive", risk: "Medium", color: "#6366f1", actionShare: 8, detail: "Will defend on commercial grounds. Must redirect anger from staff. Reversal unlikely within this cycle." },
-  { name: "Political Actors", agents: 2, sentiment: "Opportunistic", risk: "High", color: "#ec4899", actionShare: 10, detail: "Opposition will weaponise within 24hrs. Boycott call expected via broadcast media. PM will counter with worker-impact framing." },
-  { name: "Competitor (Coles)", agents: 1, sentiment: "Neutral", risk: "Low", color: "#06b6d4", actionShare: 2, detail: "Will maintain status quo and benefit passively. No overt exploitation expected." },
-];
-
-const MOCK_TIMELINE = Array.from({ length: 14 }, (_, i) => ({
-  day: `Day ${i + 1}`,
-  boycott: Math.round(i < 3 ? (i + 1) * 28 : i < 7 ? 84 - (i - 3) * 8 : 56 - (i - 7) * 5),
-  employee: Math.round(i < 2 ? (i + 1) * 12 : i < 6 ? 24 + (i - 2) * 6 : 48 - (i - 6) * 3),
-  progressive: Math.round(i < 3 ? (i + 1) * 10 : i < 7 ? 30 - (i - 3) * 2 : 22 - (i - 7) * 2),
-  mainstream: Math.round(3 + Math.random() * 4),
-  political: Math.round(i < 2 ? (i + 1) * 20 : i < 4 ? 40 - (i - 2) * 10 : Math.max(5, 20 - (i - 4) * 3)),
-}));
+const SEGMENT_COLORS = {
+  "Conservative Boycott Advocate": "#ef4444",
+  "Political Amplifier": "#ec4899",
+  "Frontline Store Employee": "#f59e0b",
+  "Progressive Supporter": "#22c55e",
+  "Price-Focused Mainstream Shopper": "#64748b",
+  "Woolworths Executive Team": "#6366f1",
+  "Competitor (Coles)": "#06b6d4",
+};
 
 const MOCK_RISK_FLAGS = [
   { severity: "critical", title: "Employee Safety Risk", desc: "Simulation predicts 50%+ spike in customer aggression toward frontline staff within 72 hours of announcement. Physical vandalism incidents probable in politically sensitive regions." },
@@ -672,9 +663,45 @@ function ProcessingStage({ onComplete }) {
 // ============================================================
 function ResultsDashboard({ inputData, onGenerateReport }) {
   const [activeSegment, setActiveSegment] = useState(null);
+  const [simResults, setSimResults] = useState(null);
+  const [loading, setLoading] = useState(true);
 
   const company = inputData?.company || {};
   const policy = inputData?.policy || {};
+
+  useEffect(() => {
+    fetch("/simulation_results.json")
+      .then(r => r.json())
+      .then(data => { setSimResults(data); setLoading(false); })
+      .catch(() => setLoading(false));
+  }, []);
+
+  const segments = simResults
+    ? Object.values(simResults.per_segment).map(seg => {
+        const dominantEntry = Object.entries(seg.action_counts).reduce((a, b) => a[1] > b[1] ? a : b);
+        return {
+          name: seg.segment,
+          agents: seg.agent_count,
+          actionShare: simResults.patterns.segment_activity_share_pct[seg.segment] ?? 0,
+          dominantAction: dominantEntry[0].replace(/_/g, " "),
+          totalActions: seg.total_actions,
+          actionCounts: seg.action_counts,
+          color: SEGMENT_COLORS[seg.segment] || "#94a3b8",
+        };
+      })
+    : [];
+
+  const timeline = simResults?.timeline ?? [];
+  const patterns = simResults?.patterns ?? {};
+  const posts = simResults?.first_20_posts ?? [];
+
+  if (loading) {
+    return (
+      <div style={{ textAlign: "center", padding: "80px 0", color: "#64748b", fontFamily: FONTS.mono, fontSize: 13 }}>
+        Loading simulation results...
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -710,30 +737,48 @@ function ResultsDashboard({ inputData, onGenerateReport }) {
           <RiskGauge score={72} />
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
-          <MetricCard label="Boycott Reach" value="~20%" sub="of population (vocal minority)" />
-          <MetricCard label="Employee Risk" value="+50%" sub="predicted aggression spike" />
-          <MetricCard label="Revenue Impact" value="Negligible" sub="price-focused majority unaffected" />
-          <MetricCard label="Reversal Pressure" value="High" sub="within 12 months" />
+          <MetricCard
+            label="Boycott Share"
+            value={`${patterns.segment_activity_share_pct?.["Conservative Boycott Advocate"] ?? "—"}%`}
+            sub="of total discourse"
+          />
+          <MetricCard
+            label="Boycott / Shopper Ratio"
+            value={`${patterns.dynamics_assessment?.boycott_vs_shopper_ratio ?? "—"}x`}
+            sub="boycotters vs mainstream"
+          />
+          <MetricCard
+            label="Total Simulated Posts"
+            value={patterns.total_posts ?? "—"}
+            sub={`${patterns.original_posts ?? 0} original · ${patterns.reposts ?? 0} reposts`}
+          />
+          <MetricCard
+            label="Quote Posts"
+            value={patterns.quote_posts ?? "—"}
+            sub="engagement interactions"
+          />
         </div>
       </div>
 
       {/* Timeline Chart */}
       <div style={{ padding: "20px 24px", background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.06)", borderRadius: 8, marginBottom: 24 }}>
-        <div style={{ ...labelStyle, marginBottom: 16 }}>Simulated Activity Timeline — 14 Days</div>
+        <div style={{ ...labelStyle, marginBottom: 16 }}>Simulated Activity Timeline — {timeline.length} Rounds</div>
         <ResponsiveContainer width="100%" height={220}>
-          <AreaChart data={MOCK_TIMELINE} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
-            <XAxis dataKey="day" tick={{ fill: "#475569", fontSize: 10, fontFamily: FONTS.mono }} axisLine={{ stroke: "rgba(255,255,255,0.06)" }} tickLine={false} />
+          <AreaChart data={timeline} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
+            <XAxis dataKey="round" tickFormatter={v => `Round ${v}`} tick={{ fill: "#475569", fontSize: 10, fontFamily: FONTS.mono }} axisLine={{ stroke: "rgba(255,255,255,0.06)" }} tickLine={false} />
             <YAxis tick={{ fill: "#475569", fontSize: 10, fontFamily: FONTS.mono }} axisLine={false} tickLine={false} width={30} />
             <Tooltip content={<CustomTooltip />} />
-            <Area type="monotone" dataKey="boycott" name="Boycott Advocates" stackId="1" stroke="#ef4444" fill="rgba(239,68,68,0.25)" strokeWidth={2} />
-            <Area type="monotone" dataKey="political" name="Political Actors" stackId="1" stroke="#ec4899" fill="rgba(236,72,153,0.2)" strokeWidth={1.5} />
-            <Area type="monotone" dataKey="employee" name="Employee Distress" stackId="1" stroke="#f59e0b" fill="rgba(245,158,11,0.2)" strokeWidth={1.5} />
-            <Area type="monotone" dataKey="progressive" name="Progressive Support" stackId="1" stroke="#22c55e" fill="rgba(34,197,94,0.15)" strokeWidth={1.5} />
-            <Area type="monotone" dataKey="mainstream" name="Mainstream Shoppers" stackId="1" stroke="#64748b" fill="rgba(100,116,139,0.1)" strokeWidth={1} />
+            <Area type="monotone" dataKey="Conservative Boycott Advocate" name="Conservative Boycott Advocate" stackId="1" stroke="#ef4444" fill="rgba(239,68,68,0.25)" strokeWidth={2} />
+            <Area type="monotone" dataKey="Political Amplifier" name="Political Amplifier" stackId="1" stroke="#ec4899" fill="rgba(236,72,153,0.2)" strokeWidth={1.5} />
+            <Area type="monotone" dataKey="Frontline Store Employee" name="Frontline Store Employee" stackId="1" stroke="#f59e0b" fill="rgba(245,158,11,0.2)" strokeWidth={1.5} />
+            <Area type="monotone" dataKey="Progressive Supporter" name="Progressive Supporter" stackId="1" stroke="#22c55e" fill="rgba(34,197,94,0.15)" strokeWidth={1.5} />
+            <Area type="monotone" dataKey="Price-Focused Mainstream Shopper" name="Price-Focused Mainstream Shopper" stackId="1" stroke="#64748b" fill="rgba(100,116,139,0.1)" strokeWidth={1} />
+            <Area type="monotone" dataKey="Woolworths Executive Team" name="Woolworths Executive Team" stackId="1" stroke="#6366f1" fill="rgba(99,102,241,0.15)" strokeWidth={1.5} />
+            <Area type="monotone" dataKey="Competitor (Coles)" name="Competitor (Coles)" stackId="1" stroke="#06b6d4" fill="rgba(6,182,212,0.1)" strokeWidth={1} />
           </AreaChart>
         </ResponsiveContainer>
         <div style={{ display: "flex", gap: 20, marginTop: 12, flexWrap: "wrap" }}>
-          {[["Boycott Advocates", "#ef4444"], ["Political Actors", "#ec4899"], ["Employee Distress", "#f59e0b"], ["Progressive Support", "#22c55e"], ["Mainstream Shoppers", "#64748b"]].map(([n, c]) => (
+          {Object.entries(SEGMENT_COLORS).map(([n, c]) => (
             <div key={n} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "#94a3b8", fontFamily: FONTS.mono }}>
               <div style={{ width: 8, height: 8, borderRadius: 2, background: c }} /> {n}
             </div>
@@ -745,7 +790,7 @@ function ResultsDashboard({ inputData, onGenerateReport }) {
       <div style={{ padding: "20px 24px", background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.06)", borderRadius: 8, marginBottom: 24 }}>
         <div style={{ ...labelStyle, marginBottom: 16 }}>Stakeholder Impact Breakdown</div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 12 }}>
-          {MOCK_SEGMENTS.map((seg, i) => (
+          {segments.map((seg, i) => (
             <div key={seg.name} onClick={() => setActiveSegment(activeSegment === i ? null : i)}
               style={{
                 padding: "16px 18px",
@@ -753,23 +798,48 @@ function ResultsDashboard({ inputData, onGenerateReport }) {
                 border: `1px solid ${activeSegment === i ? seg.color + "66" : "rgba(255,255,255,0.04)"}`,
                 borderRadius: 6, cursor: "pointer", transition: "all 0.2s ease",
               }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <div style={{ width: 10, height: 10, borderRadius: 2, background: seg.color }} />
-                  <span style={{ fontSize: 13, fontWeight: 600, color: "#e2e8f0" }}>{seg.name}</span>
-                </div>
-                <SeverityBadge severity={seg.risk === "Critical" ? "critical" : seg.risk === "High" ? "high" : seg.risk === "Medium" ? "medium" : "low"} />
+              <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                <div style={{ width: 10, height: 10, borderRadius: 2, background: seg.color }} />
+                <span style={{ fontSize: 13, fontWeight: 600, color: "#e2e8f0" }}>{seg.name}</span>
               </div>
-              <div style={{ display: "flex", gap: 16, fontSize: 11, color: "#64748b", fontFamily: FONTS.mono }}>
+              <div style={{ display: "flex", gap: 16, fontSize: 11, color: "#64748b", fontFamily: FONTS.mono, flexWrap: "wrap" }}>
                 <span>{seg.agents} agents</span>
-                <span>Sentiment: <span style={{ color: seg.sentiment === "Hostile" ? "#ef4444" : seg.sentiment === "Distressed" ? "#f59e0b" : seg.sentiment === "Supportive" ? "#22c55e" : "#94a3b8" }}>{seg.sentiment}</span></span>
                 <span>{seg.actionShare}% of discourse</span>
+                <span>{seg.totalActions} actions</span>
+              </div>
+              <div style={{ marginTop: 6, fontSize: 11, color: "#475569", fontFamily: FONTS.mono }}>
+                Dominant: <span style={{ color: seg.color }}>{seg.dominantAction}</span>
               </div>
               {activeSegment === i && (
-                <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid rgba(255,255,255,0.06)", fontSize: 13, color: "#94a3b8", lineHeight: 1.6 }}>
-                  {seg.detail}
+                <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid rgba(255,255,255,0.06)", fontSize: 12, color: "#94a3b8", lineHeight: 1.7 }}>
+                  {Object.entries(seg.actionCounts).map(([action, count]) => (
+                    <div key={action} style={{ display: "flex", justifyContent: "space-between" }}>
+                      <span>{action.replace(/_/g, " ")}</span>
+                      <span style={{ color: "#cbd5e1" }}>{count}</span>
+                    </div>
+                  ))}
                 </div>
               )}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Agent Posts */}
+      <div style={{ padding: "20px 24px", background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.06)", borderRadius: 8, marginBottom: 24 }}>
+        <div style={{ ...labelStyle, marginBottom: 16 }}>Agent Posts — First 20</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {posts.map(post => (
+            <div key={post.post_id} style={{ padding: "12px 16px", background: "rgba(255,255,255,0.01)", borderRadius: 6, border: `1px solid ${(SEGMENT_COLORS[post.segment] || "#475569")}33` }}>
+              <div style={{ display: "flex", gap: 10, marginBottom: 6, alignItems: "center", flexWrap: "wrap" }}>
+                <div style={{ width: 8, height: 8, borderRadius: 2, background: SEGMENT_COLORS[post.segment] || "#94a3b8", flexShrink: 0 }} />
+                <span style={{ fontSize: 12, fontWeight: 600, color: "#e2e8f0", fontFamily: FONTS.mono }}>{post.agent_name}</span>
+                <span style={{ fontSize: 11, color: "#475569", fontFamily: FONTS.mono }}>{post.segment}</span>
+                <span style={{ marginLeft: "auto", fontSize: 10, color: "#f59e0b", fontFamily: FONTS.mono, textTransform: "uppercase", letterSpacing: "0.06em" }}>
+                  {post.action.replace(/_/g, " ")}
+                </span>
+              </div>
+              <div style={{ fontSize: 13, color: "#94a3b8", lineHeight: 1.5, paddingLeft: 18 }}>{post.content}</div>
             </div>
           ))}
         </div>
